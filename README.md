@@ -1,124 +1,169 @@
 # ShortURL
 
-Spring Boot URL shortener backed by the PostgreSQL database in `docker-compose.yml`.
+ระบบย่อ URL ที่ประกอบด้วย backend ด้วย Spring Boot, frontend ด้วย React และฐานข้อมูล PostgreSQL
 
-## Run
+**ภาษา:** ไทย | [English](README.en.md)
 
-Start PostgreSQL with `docker compose up -d`, generate a development key once
-with `export JWT_SECRET="$(openssl rand -base64 32)"`, then run
-`./mvnw spring-boot:run`. `JWT_SECRET` must be a Base64-encoded key with at least
-256 bits; it is deliberately not stored in the repository. The database connection defaults to
-`jdbc:postgresql://localhost:5432/shorturl` and can be overridden with
-`DATABASE_URL`, `DATABASE_USERNAME`, and `DATABASE_PASSWORD`. Hibernate validates
-the schema created by `init.sql`; it does not create or modify tables.
-For an existing database volume, apply the SQL files under `migrations/` once
-in filename order; they allow guest-created URLs, index refresh-token hashes,
-and add account-management tables and columns. Set
-`SHORTURL_BASE_URL` to the public origin when deploying so URLs back to the
-shortener itself are rejected.
+## ความสามารถ
 
-## Frontend
+- ย่อ URL ได้โดยไม่ต้องสมัครสมาชิก และกำหนดรหัสย่อหรือวันหมดอายุได้
+- สมัครสมาชิก ยืนยันอีเมล เข้าสู่ระบบ และจัดการบัญชี
+- สมาชิกดู แก้ไข และลบ URL ของตนเอง รวมถึงดูจำนวนคลิกของแต่ละลิงก์ได้
+- มี CAPTCHA แบบ proof-of-work ที่โฮสต์ในแอปเอง ไม่ต้องใช้บริการ CAPTCHA ภายนอก
 
-The React + TypeScript frontend already exists in `ShortURL/` and uses Vite 8.
-Install Node.js 22 LTS (or newer) with the official macOS installer from
-[nodejs.org](https://nodejs.org/en/download), then open a new Terminal window.
-Node.js is required before npm can run; npm is included with Node.js. Vite 8
-requires Node.js `20.19+` or `22.12+`. Check the installed versions:
+## สิ่งที่ต้องติดตั้ง
+
+1. **Git** สำหรับดาวน์โหลดซอร์สโค้ด: [git-scm.com](https://git-scm.com/downloads)
+2. **Docker Desktop** (รวม Docker Compose) สำหรับ PostgreSQL และ Mailpit: [docker.com/products/docker-desktop](https://www.docker.com/products/docker-desktop/)
+   - macOS และ Windows: ติดตั้ง Docker Desktop แล้วเปิดโปรแกรมให้ทำงานก่อนใช้คำสั่ง Docker
+   - Linux: ติดตั้ง Docker Engine และ Docker Compose plugin ตามคู่มือของ [Docker](https://docs.docker.com/engine/install/)
+3. **Java JDK 21** สำหรับ backend: [ดาวน์โหลดจาก Adoptium](https://adoptium.net/temurin/releases/?version=21)
+4. **Node.js 22 LTS (22.12 ขึ้นไป)** สำหรับ frontend: [nodejs.org](https://nodejs.org/en/download)
+   - ติดตั้ง Node.js แล้วจะมี `npm` มาด้วย ไม่ต้องติดตั้ง React แยกต่างหาก
+
+เปิด Terminal ใหม่หลังติดตั้ง แล้วตรวจสอบเครื่องมือ:
 
 ```bash
+git --version
+docker --version
+docker compose version
+java -version
 node -v
 npm -v
 ```
 
-React, React DOM, TypeScript, and Vite are already listed in the existing
-frontend `package.json`; do not install them globally or create another Vite
-project. In Terminal, change to the existing frontend folder and install its
-dependencies:
+ตรวจให้แน่ใจว่า Java เป็นเวอร์ชัน 21 และ Node.js เป็น 22.12 ขึ้นไป ส่วน Docker Desktop ต้องเปิดทำงานอยู่
+
+## ดาวน์โหลดโปรเจกต์
+
+หากยังไม่มีโค้ดในเครื่อง ให้ clone repository แล้วเข้าโฟลเดอร์:
 
 ```bash
-cd ~/Desktop/ShortURL/ShortURL
-npm install
+git clone https://github.com/Kaninpan/ShortURL.git
+cd ShortURL
 ```
 
-`npm install` reads the existing `package.json` and installs React, React DOM,
-Vite, TypeScript, and the other frontend packages into this project.
+หากมีโฟลเดอร์โปรเจกต์อยู่แล้ว ให้เปิด Terminal ที่โฟลเดอร์หลักซึ่งมี `docker-compose.yml`, `pom.xml` และ `mvnw`
 
-To run the application locally, keep the backend and frontend running in
-separate Terminal windows. Start Docker and the backend in the first window:
+## เริ่มใช้งานแบบ Local
+
+แอปทำงานเป็น 3 ส่วน: PostgreSQL และ Mailpit ใน Docker, backend ที่ `localhost:8080` และ frontend ที่ `localhost:5173` แนะนำให้เปิด Terminal 3 หน้าต่าง โดยใช้โฟลเดอร์โปรเจกต์หลักเป็นจุดเริ่มต้น
+
+### 1. เริ่มฐานข้อมูลและบริการอีเมล
+
+ใน Terminal หน้าต่างแรก:
 
 ```bash
-cd ~/Desktop/ShortURL
 docker compose up -d
+docker compose ps
+```
+
+คำสั่งนี้เริ่ม PostgreSQL บนพอร์ต `5432` และ Mailpit บนพอร์ต `1025` (SMTP) กับ `8025` (หน้าอ่านอีเมล) ตรวจสถานะให้บริการขึ้นเป็น `Up` หรือ `running` ก่อนทำขั้นตอนถัดไป เปิด [http://localhost:8025](http://localhost:8025) เพื่อดูอีเมลยืนยันบัญชีและรีเซ็ตรหัสผ่านระหว่างพัฒนา
+
+ฐานข้อมูลใหม่จะสร้างตารางจาก `init.sql` โดยอัตโนมัติเมื่อเริ่ม PostgreSQL ครั้งแรก โปรเจกต์ใช้ `ddl-auto=validate` จึงตรวจสอบ schema แต่ไม่สร้างหรือแก้ไขตารางให้เอง
+
+### 2. เริ่ม backend
+
+ใช้ Terminal หน้าต่างที่สอง ที่โฟลเดอร์หลักของโปรเจกต์ สร้าง secret สำหรับ JWT แล้วเริ่ม Spring Boot:
+
+**macOS / Linux (Bash หรือ Zsh):**
+
+```bash
 export JWT_SECRET="$(openssl rand -base64 32)"
 ./mvnw spring-boot:run
 ```
 
-Generate `JWT_SECRET` once for local development and reuse the same value when
-restarting the backend; changing it invalidates issued access tokens. In a
-second Terminal window, start Vite:
+**Windows (PowerShell):**
+
+```powershell
+$env:JWT_SECRET = (openssl rand -base64 32).Trim()
+.\mvnw.cmd spring-boot:run
+```
+
+คำสั่งสร้าง secret ต้องใช้ OpenSSL หากเครื่องไม่มี ให้ติดตั้ง OpenSSL หรือสร้าง Base64 secret ที่ปลอดภัยยาวอย่างน้อย 32 bytes แล้วกำหนดเป็น `JWT_SECRET` แทน เก็บค่าเดิมไว้และใช้ค่าเดิมทุกครั้งที่เริ่ม backend ใหม่ใน development; หากเปลี่ยนค่า token ที่ออกไปแล้วจะใช้ไม่ได้
+
+ครั้งแรก Maven Wrapper จะดาวน์โหลด Maven และ dependencies อาจใช้เวลาสักครู่ รอจน log แจ้งว่าแอปเริ่มทำงานแล้ว และอย่าปิด Terminal นี้ระหว่างใช้งาน
+
+### 3. ติดตั้ง dependencies และเริ่ม frontend
+
+เปิด Terminal หน้าต่างที่สาม แล้วเข้าโฟลเดอร์ frontend:
 
 ```bash
-cd ~/Desktop/ShortURL/ShortURL
+cd ShortURL
+npm ci
 npm run dev
 ```
 
-Open the URL Vite prints (by default `http://localhost:5173`). Vite proxies
-`/api` requests to the backend at `http://localhost:8080`, so the backend must
-be running. Verify that the CAPTCHA challenge endpoint is public and available:
+`npm ci` ติดตั้ง React, React DOM, Vite, TypeScript และ dependencies ตาม `package-lock.json` ให้ได้เวอร์ชันที่โปรเจกต์กำหนด ไม่ต้องใช้ `npm install react` หรือสร้างโปรเจกต์ React ใหม่ จากนั้นเปิด URL ที่ Vite แสดง โดยปกติคือ [http://localhost:5173](http://localhost:5173)
 
-```bash
-curl -i http://localhost:8080/api/captcha/challenge
-```
+Vite ส่งต่อ request ที่ขึ้นต้นด้วย `/api` ไปยัง backend ที่ `http://localhost:8080` ดังนั้นต้องเปิด backend ค้างไว้ด้วย
 
-It should return `200 OK` with challenge data. If it returns `401`, stop the old
-backend process and start it again so it loads the current security
-configuration. Stop Vite and the backend with `Ctrl+C` in their respective
-Terminal windows; `docker compose down` stops Docker services without deleting
-the database volume.
+## ทดลองใช้โปรแกรม
 
-Run `npm run build` to create the production frontend bundle and `npm run lint`
-to check the frontend. Set `FRONTEND_URL` to the deployed frontend origin so
-verification and password-reset emails link to the correct pages. The app
-includes public URL shortening, registration and email verification, login,
-password recovery, account management, a protected URL dashboard, and per-link
-total-click analytics. Access and refresh tokens are kept in `sessionStorage`
-for the current browser session; use an HttpOnly cookie-based session before
-exposing the app publicly. Daily analytics are not exposed by the current
-backend API yet. The interface supports Thai and English, field-level
-validation, password confirmation, and reduced-motion-aware transitions.
-Registration and password recovery use a self-hosted proof-of-work CAPTCHA;
-no Cloudflare account or third-party CAPTCHA service is required.
+1. เข้าเว็บที่ `http://localhost:5173` แล้วใส่ URL เพื่อสร้างลิงก์สั้นแบบผู้เยี่ยมชมได้ทันที
+2. เปิดลิงก์สั้นเพื่อทดสอบการ redirect ไปยัง URL ปลายทาง
+3. หากต้องการใช้ dashboard ให้สมัครสมาชิกด้วยอีเมลและรหัสผ่านที่มีตัวพิมพ์เล็ก ตัวพิมพ์ใหญ่ ตัวเลข และอักขระพิเศษ (อย่างน้อย 8 ตัว)
+4. เปิด [http://localhost:8025](http://localhost:8025) แล้วกดลิงก์ยืนยันอีเมลที่ Mailpit ได้รับ จากนั้นเข้าสู่ระบบ
+5. ใน dashboard ของสมาชิกสามารถดู จัดการ URL และตรวจสอบจำนวนคลิกทั้งหมดของแต่ละ URL ได้
 
-## API
+Mailpit เป็นกล่องอีเมลสำหรับ development ภายในเครื่อง ไม่ได้ส่งอีเมลไปยังกล่องจดหมายจริง
 
-- `GET /api/captcha/challenge` — issue a short-lived CAPTCHA challenge. Include its `id` and solved `proof` in registration and password-recovery requests.
-- `POST /api/users/register` — create a `PENDING_VERIFICATION` account and email a verification link. JSON: `{"email":"you@example.com","password":"StrongPass1!","captchaId":"...","captchaProof":"..."}`.
-- `GET /api/users/verify-email?token=...` verifies the email; `POST /api/users/resend-verification` accepts `{"email":"you@example.com"}` and responds generically with a one-minute send cooldown.
-- `POST /api/auth/login` — exchange email/password for a 15-minute JWT access token and a 30-day opaque refresh token.
-- `POST /api/auth/refresh` — rotate a refresh token and issue a new access/refresh pair; `POST /api/auth/logout` revokes the submitted refresh token.
-- `POST /api/auth/forgot-password` accepts `{"email":"you@example.com","captchaId":"...","captchaProof":"..."}` with the same response whether the account exists; submit the emailed token and a new password to `POST /api/auth/reset-password`.
-- With `Authorization: Bearer <accessToken>`: `GET /api/users/me` returns the profile; `PUT /api/users/me/email` accepts `{"newEmail":"new@example.com"}` and changes it only after verification; `POST /api/users/me/change-password` accepts `{"currentPassword":"...","newPassword":"..."}`.
-- With the same Bearer token: `POST /api/users/me/deactivate` accepts `{"password":"..."}`; `POST /api/users/reactivate` accepts `{"email":"you@example.com","password":"..."}`; `DELETE /api/users/me` accepts `{"password":"...","confirmEmail":"you@example.com"}` and permanently removes the account and its links.
-- `POST /api/urls` creates a link as Guest or as the Bearer-authenticated Member. JSON: `{"originalUrl":"https://example.com","shortCode":"optional-code","expiresAt":"optional-ISO-8601-instant"}`.
-- With `Authorization: Bearer <accessToken>`: `GET /api/urls` lists the caller's links; `GET /api/urls/{id}`, `PUT /api/urls/{id}`, `GET /api/urls/{id}/stats`, and `DELETE /api/urls/{id}` are restricted to the owner or ADMIN.
-- `GET /{shortCode}` redirects to the destination with `302` and records a click. Expired links return `410 Gone`.
+## คำสั่งที่ใช้บ่อย
 
-Passwords are stored as BCrypt hashes and must contain upper/lowercase letters,
-a number, and a special character. Email-verification links expire after 24 hours;
-password-reset links expire after 30 minutes. Verification and reset tokens, like
-refresh tokens, are stored only as SHA-256 hashes. Email uses the local Mailpit
-service (`localhost:8025` web UI, SMTP on port `1025`) when running the Compose stack;
-configure `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM`, and `FRONTEND_URL` for deployment.
-New accounts receive the USER role after verification. Promote a trusted account
-to ADMIN explicitly in PostgreSQL; ADMIN can manage any URL. Guest links have no
-owner and cannot be managed through the owner-only endpoints. Use HTTPS in production
-and keep `JWT_SECRET` stable in a secret manager; changing it invalidates issued
-access tokens.
+รันคำสั่ง Docker จากโฟลเดอร์หลัก และคำสั่ง npm จาก `ShortURL/`:
 
-The API returns refresh tokens in JSON; frontend clients should keep access tokens
-short-lived and avoid persistent browser storage for refresh tokens. Login rate
-limiting is not included yet and should be added before public deployment.
-CAPTCHA challenges are stored in application memory, so a multi-instance
-deployment needs shared challenge storage or sticky routing. Proof-of-work raises
-the cost of automated submissions but is not a visual human-verification test;
-add rate limiting and monitoring before public deployment.
+| คำสั่ง | ใช้ทำอะไร |
+| --- | --- |
+| `docker compose up -d` | เริ่ม PostgreSQL และ Mailpit เบื้องหลัง |
+| `docker compose ps` | ตรวจสถานะ containers |
+| `docker compose logs -f postgres` | ดู log ฐานข้อมูล (กด `Ctrl+C` เพื่อหยุดดู log) |
+| `docker compose down` | หยุดและนำ containers ออก โดยเก็บข้อมูลใน volume ไว้ |
+| `docker compose down -v` | ลบ containers และข้อมูลฐานข้อมูลทั้งหมด **ใช้เฉพาะเมื่อต้องการล้างข้อมูลจริง ๆ** |
+| `./mvnw test` | รันทดสอบ backend (Windows ใช้ `.\mvnw.cmd test`) |
+| `npm run dev` | เริ่ม frontend development server |
+| `npm run lint` | ตรวจ lint ของ frontend |
+| `npm run build` | ตรวจ TypeScript และสร้าง production bundle ใน `ShortURL/dist` |
+| `npm run preview` | ทดลองเปิด production bundle ในเครื่อง หลังจาก build แล้ว |
+
+หยุด backend และ frontend โดยกด `Ctrl+C` ใน Terminal ของแต่ละโปรแกรม ส่วน `docker compose down` ใช้หยุด Docker โดยไม่ลบข้อมูลฐานข้อมูล
+
+## API ที่มีให้
+
+- `GET /api/captcha/challenge` — ขอ CAPTCHA challenge; ใช้ `id` และ proof ตอนสมัครสมาชิกหรือขอรีเซ็ตรหัสผ่าน
+- `POST /api/users/register` — สมัครบัญชีด้วย `email`, `password`, `captchaId`, `captchaProof`
+- `GET /api/users/verify-email?token=...` — ยืนยันอีเมล; ลิงก์จะถูกส่งไปยัง Mailpit
+- `POST /api/users/resend-verification` — ขอส่งอีเมลยืนยันอีกครั้ง
+- `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout` — เข้าสู่ระบบ ต่ออายุ และออกจากระบบ
+- `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` — ขอและใช้ลิงก์ตั้งรหัสผ่านใหม่
+- `POST /api/urls` — สร้าง URL สั้น ใช้ได้ทั้ง Guest และสมาชิก
+- `GET /api/urls`, `GET /api/urls/{id}`, `PUT /api/urls/{id}`, `DELETE /api/urls/{id}` — จัดการ URL ของสมาชิก (ต้องส่ง `Authorization: Bearer <accessToken>`)
+- `GET /api/urls/{id}/stats` — ดูจำนวนคลิกทั้งหมดของ URL ของสมาชิก
+- `GET /{shortCode}` — เปลี่ยนเส้นทางไปยัง URL ต้นทางและบันทึกคลิก; URL ที่หมดอายุจะตอบ `410 Gone`
+
+`GET /api/captcha/challenge` ควรตอบ `200` พร้อมข้อมูล challenge เมื่อตรวจสอบการเชื่อมต่อ backend หากตอบ `401` ให้หยุด backend เดิมแล้วเริ่มใหม่ เพื่อให้โหลด security configuration ปัจจุบัน
+
+## การตั้งค่าสำหรับ deployment
+
+ตั้งค่า environment variables ตามความเหมาะสมของระบบ:
+
+| ตัวแปร | ค่าเริ่มต้น / ความหมาย |
+| --- | --- |
+| `JWT_SECRET` | จำเป็น ต้องเป็น Base64 secret ที่มี entropy อย่างน้อย 256 bits |
+| `DATABASE_URL` | `jdbc:postgresql://localhost:5432/shorturl` |
+| `DATABASE_USERNAME` / `DATABASE_PASSWORD` | `postgres` / `postgres123` สำหรับ local Compose |
+| `SHORTURL_BASE_URL` | `http://localhost:8080`; กำหนด public origin ของ shortener เมื่อ deploy |
+| `FRONTEND_URL` | `http://localhost:5173`; ใช้สร้างลิงก์ในอีเมล |
+| `MAIL_HOST` / `MAIL_PORT` | `localhost` / `1025` สำหรับ Mailpit |
+| `MAIL_FROM` | `noreply@shorturl.local` |
+
+ก่อนเปิดให้ใช้งานจริง ต้องใช้ HTTPS, เก็บ `JWT_SECRET` และรหัสฐานข้อมูลใน secret manager, เปลี่ยน credentials เริ่มต้น, ตั้งค่า SMTP และ `FRONTEND_URL` จริง และเพิ่มมาตรการ rate limiting/monitoring โปรเจกต์ส่ง refresh token ใน JSON และ CAPTCHA challenge เก็บในหน่วยความจำ; การ deploy หลาย instance ต้องออกแบบ shared storage หรือ sticky routing ให้เหมาะสม
+
+## ปัญหาที่พบบ่อย
+
+- **Docker สั่งงานไม่ได้:** เปิด Docker Desktop และรอให้สถานะพร้อม จากนั้นตรวจด้วย `docker compose ps`
+- **พอร์ต 5432, 8025, 1025, 8080 หรือ 5173 ถูกใช้งาน:** ปิดโปรแกรมที่ใช้พอร์ตนั้น หรือปรับ port mapping/configuration ให้ไม่ชนกัน
+- **backend แจ้งว่าไม่มี `JWT_SECRET`:** กำหนดตัวแปรใน Terminal เดียวกับที่ใช้รัน `./mvnw spring-boot:run`
+- **backend ต่อฐานข้อมูลไม่ได้:** ตรวจให้ PostgreSQL container ทำงานและ `DATABASE_URL`, username/password ตรงกัน
+- **schema validation ล้มเหลวเมื่อใช้ฐานข้อมูลเก่า:** หยุด backend สำรองฐานข้อมูล แล้วใช้ migration ที่ยังไม่เคย apply ใน `migrations/` กับฐานข้อมูลเดิมเท่านั้น; ห้าม apply ซ้ำโดยไม่ตรวจสอบ และอย่าลบ volume หากต้องการเก็บข้อมูล
+- **หน้าเว็บเปิดได้แต่เรียก API ไม่ได้:** ตรวจว่า backend ยังทำงานและทดสอบ `curl -i http://localhost:8080/api/captcha/challenge`
+- **npm แจ้งเวอร์ชัน Node ไม่รองรับ:** ตรวจ `node -v` และติดตั้ง Node.js 22.12 ขึ้นไป
