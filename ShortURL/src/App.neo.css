@@ -1884,6 +1884,52 @@ input:focus-visible {
   background: #171e19;
 }
 
+.daily-chart {
+  display: flex;
+  min-height: 230px;
+  align-items: flex-end;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 18px 4px 4px;
+}
+
+.daily-chart-column {
+  display: grid;
+  min-width: 20px;
+  flex: 1 0 20px;
+  grid-template-rows: 20px 1fr 22px;
+  justify-items: center;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.daily-chart-count {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.daily-chart-track {
+  display: flex;
+  width: 100%;
+  height: 165px;
+  align-items: flex-end;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--tint);
+}
+
+.daily-chart-track span {
+  width: 100%;
+  border: 1px solid #000;
+  border-radius: 2px;
+  background: #171e19;
+}
+
+:root[data-theme="dark"] .daily-chart-track span {
+  background: #ffe17c;
+}
+
 :root[data-theme="dark"] .bar-track span {
   background: #ffe17c;
 }

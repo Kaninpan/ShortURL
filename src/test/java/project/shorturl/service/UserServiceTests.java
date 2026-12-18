@@ -45,12 +45,16 @@ class UserServiceTests {
     @Mock
     private PasswordResetTokenRepository resetTokens;
 
+    @Mock
+    private ShortUrlCache cache;
+
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
     private UserService service;
 
     @BeforeEach
     void setUp() {
-        service = new UserService(users, passwordEncoder, refreshTokens, urls, clicks, verificationTokens, resetTokens);
+        service = new UserService(
+                users, passwordEncoder, refreshTokens, urls, clicks, verificationTokens, resetTokens, cache);
     }
 
     @Test

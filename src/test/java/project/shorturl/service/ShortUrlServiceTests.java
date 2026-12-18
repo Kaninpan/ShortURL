@@ -11,6 +11,7 @@ import project.shorturl.entity.User;
 import project.shorturl.repository.ShortUrlRepository;
 import project.shorturl.repository.UrlClickRepository;
 import project.shorturl.repository.UserRepository;
+import project.shorturl.messaging.UrlClickEventPublisher;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -39,11 +41,17 @@ class ShortUrlServiceTests {
     @Mock
     private UrlClickRepository clicks;
 
+    @Mock
+    private ShortUrlCache cache;
+
+    @Mock
+    private UrlClickEventPublisher clickEvents;
+
     private ShortUrlService service;
 
     @BeforeEach
     void setUp() {
-        service = new ShortUrlService(urls, users, clicks, "http://localhost:8080");
+        service = new ShortUrlService(urls, users, clicks, cache, clickEvents, "http://localhost:8080");
     }
 
     @Test
@@ -113,24 +121,75 @@ class ShortUrlServiceTests {
         UUID urlId = UUID.randomUUID();
         ShortUrl url = mock(ShortUrl.class);
         when(url.getId()).thenReturn(urlId);
+        when(url.getShortCode()).thenReturn("abc123");
         when(urls.findById(urlId)).thenReturn(Optional.of(url));
 
         service.delete(UUID.randomUUID(), true, urlId);
 
         verify(clicks).deleteByUrl_Id(urlId);
         verify(urls).delete(url);
+        verify(cache).evictAfterCommit("abc123");
+    }
+
+    @Test
+    void updateInvalidatesBothThePreviousAndReplacementCodes() {
+        UUID userId = UUID.randomUUID();
+        UUID urlId = UUID.randomUUID();
+        ShortUrl url = new ShortUrl(new User("owner@example.com", "hash"),
+                "https://example.com", "abc123", null);
+        when(urls.findByIdAndUser_Id(urlId, userId)).thenReturn(Optional.of(url));
+        when(urls.existsByShortCode("new123")).thenReturn(false);
+
+        service.update(userId, false, urlId, "https://updated.example", "new123", null);
+
+        verify(cache).evictAfterCommit("abc123", "new123");
     }
 
     @Test
     void resolveRecordsClickAndReturnsDestination() {
-        ShortUrl url = new ShortUrl(new User("user@example.com", "hash"),
-                "https://example.com/path", "abc123", null);
+        UUID urlId = UUID.randomUUID();
+        ShortUrl url = mock(ShortUrl.class);
+        when(url.getId()).thenReturn(urlId);
+        when(url.getOriginalUrl()).thenReturn("https://example.com/path");
         when(urls.findByShortCode("abc123")).thenReturn(Optional.of(url));
 
         String destination = service.resolveAndRecordClick("abc123", "test-agent", "https://referrer.example");
 
         assertEquals("https://example.com/path", destination);
-        verify(clicks).save(any());
+        verify(clickEvents).publish(urlId, "test-agent", "https://referrer.example");
+        verify(clicks, never()).save(any());
+        verify(cache).put(url);
+    }
+
+    @Test
+    void resolveUsesCachedDestinationWithoutQueryingPostgresForTheUrl() {
+        UUID urlId = UUID.randomUUID();
+        ShortUrl urlReference = mock(ShortUrl.class);
+        when(cache.get("abc123")).thenReturn(Optional.of(
+                new ShortUrlCache.CacheEntry(urlId, "https://cached.example/path", null)));
+        when(urlReference.getId()).thenReturn(urlId);
+        when(urls.getReferenceById(urlId)).thenReturn(urlReference);
+
+        String destination = service.resolveAndRecordClick("abc123", null, null);
+
+        assertEquals("https://cached.example/path", destination);
+        verify(urls, never()).findByShortCode("abc123");
+        verify(clickEvents).publish(urlId, null, null);
+    }
+
+    @Test
+    void resolveDoesNotRedirectAnExpiredCachedUrl() {
+        when(cache.get("abc123")).thenReturn(Optional.of(
+                new ShortUrlCache.CacheEntry(
+                        UUID.randomUUID(), "https://expired.example", Instant.now().minusSeconds(1))));
+
+        ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+                () -> service.resolveAndRecordClick("abc123", null, null));
+
+        assertEquals(410, exception.getStatusCode().value());
+        verify(urls, never()).getReferenceById(any());
+        verify(urls, never()).findByShortCode("abc123");
+        verify(clicks, never()).save(any());
     }
 
     @Test

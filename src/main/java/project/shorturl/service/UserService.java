@@ -26,6 +26,7 @@ public class UserService {
     private final UrlClickRepository clicks;
     private final EmailVerificationTokenRepository verificationTokens;
     private final PasswordResetTokenRepository resetTokens;
+    private final ShortUrlCache cache;
 
     public UserService(
             UserRepository users,
@@ -34,7 +35,8 @@ public class UserService {
             ShortUrlRepository urls,
             UrlClickRepository clicks,
             EmailVerificationTokenRepository verificationTokens,
-            PasswordResetTokenRepository resetTokens) {
+            PasswordResetTokenRepository resetTokens,
+            ShortUrlCache cache) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.refreshTokens = refreshTokens;
@@ -42,6 +44,7 @@ public class UserService {
         this.clicks = clicks;
         this.verificationTokens = verificationTokens;
         this.resetTokens = resetTokens;
+        this.cache = cache;
     }
 
     @Transactional
@@ -102,8 +105,10 @@ public class UserService {
                 || !user.getEmail().equalsIgnoreCase(confirmationEmail.trim())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Account confirmation failed");
         }
-        urls.findAllByUser_IdOrderByCreatedAtDesc(userId)
+        var ownedUrls = urls.findAllByUser_IdOrderByCreatedAtDesc(userId);
+        ownedUrls
                 .forEach(url -> clicks.deleteByUrl_Id(url.getId()));
+        cache.evictAfterCommit(ownedUrls.stream().map(url -> url.getShortCode()).toList());
         urls.deleteAllByUser_Id(userId);
         refreshTokens.deleteAllByUser_Id(userId);
         verificationTokens.deleteAllByUser_Id(userId);

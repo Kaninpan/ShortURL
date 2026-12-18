@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,11 +17,14 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import project.shorturl.entity.ShortUrl;
+import project.shorturl.service.UrlAnalyticsService;
 import project.shorturl.service.ShortUrlService;
+import project.shorturl.service.RateLimitService;
 
 import java.time.Instant;
 import java.util.List;
@@ -30,9 +34,16 @@ import java.util.UUID;
 public class ShortUrlController {
 
     private final ShortUrlService urls;
+    private final RateLimitService rateLimits;
+    private final UrlAnalyticsService analytics;
 
-    public ShortUrlController(ShortUrlService urls) {
+    public ShortUrlController(
+            ShortUrlService urls,
+            RateLimitService rateLimits,
+            UrlAnalyticsService analytics) {
         this.urls = urls;
+        this.rateLimits = rateLimits;
+        this.analytics = analytics;
     }
 
     @PostMapping("/api/urls")
@@ -40,8 +51,12 @@ public class ShortUrlController {
     @PreAuthorize("isAnonymous() or hasAnyRole('USER', 'ADMIN')")
     public UrlResponse create(
             @AuthenticationPrincipal Jwt principal,
+            HttpServletRequest httpRequest,
             @Valid @RequestBody CreateUrlRequest request) {
         UUID userId = principal == null ? null : userId(principal);
+        if (userId == null) {
+            rateLimits.checkGuestUrlCreation(httpRequest.getRemoteAddr());
+        }
         ShortUrl url = urls.create(userId, request.originalUrl(), request.shortCode(), request.expiresAt());
         return UrlResponse.from(url, urls.getBaseUrl());
     }
@@ -52,6 +67,18 @@ public class ShortUrlController {
         return urls.listForUser(userId(principal), isAdmin(principal)).stream()
                 .map(url -> UrlResponse.from(url, urls.getBaseUrl()))
                 .toList();
+    }
+
+    @GetMapping("/api/urls/analytics")
+    @PreAuthorize("hasAnyRole('USER', 'ADMIN')")
+    public UrlAnalyticsService.AnalyticsResponse analytics(
+            @AuthenticationPrincipal Jwt principal,
+            @RequestParam(defaultValue = "30") int days) {
+        if (days < 1 || days > 90) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Analytics range must be between 1 and 90 days");
+        }
+        return analytics.forUser(userId(principal), isAdmin(principal), days);
     }
 
     @GetMapping("/api/urls/{id}")
@@ -76,7 +103,8 @@ public class ShortUrlController {
     public UrlStatsResponse stats(@AuthenticationPrincipal Jwt principal, @PathVariable UUID id) {
         ShortUrl url = urls.get(userId(principal), isAdmin(principal), id);
         return new UrlStatsResponse(url.getId(), url.getShortCode(),
-                urls.clickCount(userId(principal), isAdmin(principal), id));
+                urls.clickCount(userId(principal), isAdmin(principal), id),
+                analytics.forUrl(id, 30));
     }
 
     @DeleteMapping("/api/urls/{id}")
@@ -109,7 +137,11 @@ public class ShortUrlController {
             Instant expiresAt) {
     }
 
-    public record UrlStatsResponse(UUID id, String shortCode, long totalClicks) {
+    public record UrlStatsResponse(
+            UUID id,
+            String shortCode,
+            long totalClicks,
+            List<UrlAnalyticsService.DailyClick> dailyClicks) {
     }
 
     public record UrlResponse(

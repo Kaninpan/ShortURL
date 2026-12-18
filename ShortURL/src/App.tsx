@@ -40,6 +40,18 @@ interface UrlStats {
   id: string
   shortCode: string
   totalClicks: number
+  dailyClicks: DailyClick[]
+}
+
+interface DailyClick {
+  date: string
+  clicks: number
+}
+
+interface AnalyticsResponse {
+  totalClicks: number
+  dailyClicks: DailyClick[]
+  urls: Array<{ id: string; shortCode: string; totalClicks: number }>
 }
 
 interface MessageResponse {
@@ -1284,27 +1296,44 @@ function DetailItem({ label, value }: { label: string; value: string }) {
 
 function AnalyticsPage() {
   const { request } = useAuth()
+  const { language } = useLanguage()
   const [rows, setRows] = useState<Array<{ url: UrlRecord; clicks: number }>>([])
+  const [dailyClicks, setDailyClicks] = useState<DailyClick[]>([])
+  const [totalClicks, setTotalClicks] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
     let active = true
-    request<UrlRecord[]>('/api/urls')
-      .then(async (urls) => {
-        const values = await Promise.all(urls.map(async (url) => {
-          const stats = await request<UrlStats>(`/api/urls/${url.id}/stats`)
-          return { url, clicks: stats.totalClicks }
-        }))
-        if (active) setRows(values.sort((a, b) => b.clicks - a.clicks))
+    Promise.all([
+      request<UrlRecord[]>('/api/urls'),
+      request<AnalyticsResponse>('/api/urls/analytics?days=30'),
+    ])
+      .then(([urls, analytics]) => {
+        const urlsById = new Map(urls.map((url) => [url.id, url]))
+        const values = analytics.urls
+          .flatMap((row) => {
+            const url = urlsById.get(row.id)
+            return url ? [{ url, clicks: row.totalClicks }] : []
+          })
+        if (active) {
+          setRows(values)
+          setDailyClicks(analytics.dailyClicks)
+          setTotalClicks(analytics.totalClicks)
+        }
       })
       .catch((loadError: unknown) => { if (active) setError(getErrorMessage(loadError)) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [request])
 
-  const totalClicks = rows.reduce((total, row) => total + row.clicks, 0)
   const maxClicks = Math.max(1, ...rows.map((row) => row.clicks))
+  const maxDailyClicks = Math.max(1, ...dailyClicks.map((day) => day.clicks))
+  const dateFormatter = new Intl.DateTimeFormat(language === 'th' ? 'th-TH' : 'en-US', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  })
 
   return (
     <section className="dashboard-page">
@@ -1318,6 +1347,24 @@ function AnalyticsPage() {
             <StatCard label={translate('คลิกเฉลี่ยต่อลิงก์')} value={rows.length ? (totalClicks / rows.length).toFixed(1) : '0'} icon="⌁" />
           </div>
           <div className="panel analytics-panel">
+            <div className="panel-heading"><div><h2>{translate('คลิกรายวัน')}</h2><p>{translate('ยอดคลิกในช่วง 30 วันล่าสุด')}</p></div></div>
+            <div className="daily-chart" role="list" aria-label={translate('คลิกรายวัน')}>
+              {dailyClicks.map((day, index) => {
+                const date = new Date(`${day.date}T00:00:00Z`)
+                const showDate = index === 0 || index === dailyClicks.length - 1 || index % 5 === 0
+                return (
+                  <div className="daily-chart-column" role="listitem" aria-label={`${dateFormatter.format(date)}: ${day.clicks}`} key={day.date}>
+                    <span className="daily-chart-count">{day.clicks > 0 ? day.clicks.toLocaleString() : ''}</span>
+                    <div className="daily-chart-track">
+                      <span style={{ height: day.clicks ? `${Math.max(3, (day.clicks / maxDailyClicks) * 100)}%` : '0%' }} />
+                    </div>
+                    {showDate ? <time dateTime={day.date}>{dateFormatter.format(date)}</time> : <span aria-hidden="true" />}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+          <div className="panel analytics-panel">
             <div className="panel-heading"><div><h2>{translate('คลิกแยกตามลิงก์')}</h2><p>{translate('ยอดคลิกรวมตั้งแต่สร้างลิงก์')}</p></div></div>
             {rows.length === 0 ? <EmptyState icon="◎" title={translate('ยังไม่มีข้อมูลสถิติ')} description={translate('สร้างลิงก์เพื่อเริ่มติดตามยอดคลิก')} /> : (
               <div className="bar-list">
@@ -1329,7 +1376,6 @@ function AnalyticsPage() {
                 ))}
               </div>
             )}
-            <p className="analytics-note">{translate('ขณะนี้ API รองรับยอดคลิกรวมต่อ URL; รายงานรายวันจะเชื่อมต่อเมื่อ Backend Analytics พร้อมใช้งาน')}</p>
           </div>
         </>
       )}

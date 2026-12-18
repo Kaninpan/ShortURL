@@ -2,13 +2,10 @@ package project.shorturl.service;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.mail.MailException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import project.shorturl.entity.EmailVerificationToken;
 import project.shorturl.entity.PasswordResetToken;
 import project.shorturl.entity.User;
@@ -17,6 +14,7 @@ import project.shorturl.repository.PasswordResetTokenRepository;
 import project.shorturl.repository.RefreshTokenRepository;
 import project.shorturl.repository.UserRepository;
 import project.shorturl.security.OpaqueTokenService;
+import project.shorturl.messaging.EmailNotificationPublisher;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -26,7 +24,6 @@ import java.util.UUID;
 @Service
 public class AccountEmailService {
 
-    private static final Logger logger = LoggerFactory.getLogger(AccountEmailService.class);
     private static final Duration VERIFICATION_LIFETIME = Duration.ofHours(24);
     private static final Duration PASSWORD_RESET_LIFETIME = Duration.ofMinutes(30);
     private static final Duration SEND_COOLDOWN = Duration.ofMinutes(1);
@@ -37,7 +34,7 @@ public class AccountEmailService {
     private final RefreshTokenRepository refreshTokens;
     private final PasswordEncoder passwordEncoder;
     private final OpaqueTokenService opaqueTokens;
-    private final AccountEmailSender emailSender;
+    private final EmailNotificationPublisher emailNotifications;
     private final String frontendUrl;
 
     public AccountEmailService(
@@ -47,7 +44,7 @@ public class AccountEmailService {
             RefreshTokenRepository refreshTokens,
             PasswordEncoder passwordEncoder,
             OpaqueTokenService opaqueTokens,
-            AccountEmailSender emailSender,
+            EmailNotificationPublisher emailNotifications,
             @Value("${shorturl.frontend-url}") String frontendUrl) {
         this.users = users;
         this.verificationTokens = verificationTokens;
@@ -55,7 +52,7 @@ public class AccountEmailService {
         this.refreshTokens = refreshTokens;
         this.passwordEncoder = passwordEncoder;
         this.opaqueTokens = opaqueTokens;
-        this.emailSender = emailSender;
+        this.emailNotifications = emailNotifications;
         this.frontendUrl = frontendUrl.replaceAll("/+$", "");
     }
 
@@ -168,11 +165,7 @@ public class AccountEmailService {
                             user,
                             opaqueTokens.hash(rawToken),
                             now.plus(PASSWORD_RESET_LIFETIME)));
-                    try {
-                        emailSender.sendPasswordReset(user.getEmail(), rawToken);
-                    } catch (MailException exception) {
-                        logger.error("Failed to send password reset email for account {}", user.getId(), exception);
-                    }
+                    emailNotifications.sendPasswordReset(user.getEmail(), rawToken);
                 });
     }
 
@@ -207,9 +200,9 @@ public class AccountEmailService {
                 now.plus(VERIFICATION_LIFETIME),
                 targetEmail));
         if (targetEmail == null) {
-            emailSender.sendVerification(user.getEmail(), rawToken);
+            emailNotifications.sendVerification(user.getEmail(), rawToken);
         } else {
-            emailSender.sendEmailChangeVerification(targetEmail, rawToken);
+            emailNotifications.sendEmailChangeVerification(targetEmail, rawToken);
         }
     }
 

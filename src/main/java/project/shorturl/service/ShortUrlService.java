@@ -6,11 +6,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import project.shorturl.entity.ShortUrl;
-import project.shorturl.entity.UrlClick;
 import project.shorturl.entity.User;
 import project.shorturl.repository.ShortUrlRepository;
 import project.shorturl.repository.UrlClickRepository;
 import project.shorturl.repository.UserRepository;
+import project.shorturl.messaging.UrlClickEventPublisher;
 
 import java.net.URI;
 import java.net.InetAddress;
@@ -33,6 +33,8 @@ public class ShortUrlService {
     private final ShortUrlRepository urls;
     private final UserRepository users;
     private final UrlClickRepository clicks;
+    private final ShortUrlCache cache;
+    private final UrlClickEventPublisher clickEvents;
     private final String baseUrl;
     private final String publicHost;
     private final SecureRandom random = new SecureRandom();
@@ -41,10 +43,14 @@ public class ShortUrlService {
             ShortUrlRepository urls,
             UserRepository users,
             UrlClickRepository clicks,
+            ShortUrlCache cache,
+            UrlClickEventPublisher clickEvents,
             @Value("${shorturl.base-url:http://localhost:8080}") String baseUrl) {
         this.urls = urls;
         this.users = users;
         this.clicks = clicks;
+        this.cache = cache;
+        this.clickEvents = clickEvents;
         URI baseUri = URI.create(baseUrl);
         if (baseUri.getHost() == null
                 || !("http".equalsIgnoreCase(baseUri.getScheme()) || "https".equalsIgnoreCase(baseUri.getScheme()))
@@ -106,7 +112,9 @@ public class ShortUrlService {
                 ? url.getShortCode()
                 : requestedCode.trim();
         validateShortCode(shortCode, url.getShortCode());
+        String oldShortCode = url.getShortCode();
         url.update(validatedUrl, shortCode, expiresAt);
+        cache.evictAfterCommit(oldShortCode, shortCode);
         return url;
     }
 
@@ -121,17 +129,32 @@ public class ShortUrlService {
         ShortUrl url = findAccessible(userId, admin, urlId);
         clicks.deleteByUrl_Id(url.getId());
         urls.delete(url);
+        cache.evictAfterCommit(url.getShortCode());
     }
 
     @Transactional
     public String resolveAndRecordClick(String shortCode, String userAgent, String referer) {
-        ShortUrl url = urls.findByShortCode(shortCode)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Short URL not found"));
-        if (url.isExpired(Instant.now())) {
-            throw new ResponseStatusException(HttpStatus.GONE, "Short URL has expired");
+        ShortUrl url;
+        String originalUrl;
+        var cached = cache.get(shortCode);
+        if (cached.isPresent()) {
+            ShortUrlCache.CacheEntry entry = cached.get();
+            if (entry.isExpired(Instant.now())) {
+                throw new ResponseStatusException(HttpStatus.GONE, "Short URL has expired");
+            }
+            url = urls.getReferenceById(entry.id());
+            originalUrl = entry.originalUrl();
+        } else {
+            url = urls.findByShortCode(shortCode)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Short URL not found"));
+            if (url.isExpired(Instant.now())) {
+                throw new ResponseStatusException(HttpStatus.GONE, "Short URL has expired");
+            }
+            originalUrl = url.getOriginalUrl();
+            cache.put(url);
         }
-        clicks.save(new UrlClick(url, userAgent, referer));
-        return url.getOriginalUrl();
+        clickEvents.publish(url.getId(), userAgent, referer);
+        return originalUrl;
     }
 
     private String generateUniqueCode() {

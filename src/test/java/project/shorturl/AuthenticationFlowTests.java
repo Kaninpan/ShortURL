@@ -10,7 +10,6 @@ import org.springframework.http.MediaType;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.transaction.annotation.Transactional;
 import jakarta.persistence.EntityManager;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import project.shorturl.service.AuthenticationService;
@@ -23,6 +22,7 @@ import org.mockito.ArgumentCaptor;
 
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -34,7 +34,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@Transactional
 class AuthenticationFlowTests {
 
     @Autowired
@@ -119,10 +118,14 @@ class AuthenticationFlowTests {
         mockMvc.perform(get("/" + url.shortCode()))
                 .andExpect(status().isFound())
                 .andExpect(header().string(HttpHeaders.LOCATION, url.originalUrl()));
+        mockMvc.perform(get("/" + url.shortCode()))
+                .andExpect(status().isFound())
+                .andExpect(header().string(HttpHeaders.LOCATION, url.originalUrl()));
+        awaitClicks(url.id(), 2);
         mockMvc.perform(get("/api/urls/" + url.id() + "/stats")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerTokens.accessToken()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalClicks").value(1));
+                .andExpect(jsonPath("$.totalClicks").value(2));
         mockMvc.perform(put("/api/urls/" + url.id())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerTokens.accessToken())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -152,15 +155,14 @@ class AuthenticationFlowTests {
     }
 
     private void register(String email, String password) throws Exception {
+        long previousMailCount = mailInvocationCount();
         CaptchaProof proof = captchaProof();
         mockMvc.perform(post("/api/users/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(
                                 new RegisterRequest(email, password, proof.id(), proof.proof()))))
                 .andExpect(status().isCreated());
-        ArgumentCaptor<SimpleMailMessage> messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
-        verify(mailSender, atLeastOnce()).send(messages.capture());
-        String body = messages.getAllValues().getLast().getText();
+        String body = awaitMailAfter(previousMailCount).getText();
         int tokenStart = body.lastIndexOf("token=") + "token=".length();
         String token = body.substring(tokenStart).trim();
         mockMvc.perform(get("/api/users/verify-email").param("token", token))
@@ -202,6 +204,39 @@ class AuthenticationFlowTests {
             }
         }
         throw new IllegalStateException("Could not solve test CAPTCHA challenge");
+    }
+
+    private long mailInvocationCount() {
+        return org.mockito.Mockito.mockingDetails(mailSender).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("send"))
+                .count();
+    }
+
+    private SimpleMailMessage awaitMailAfter(long previousCount) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (mailInvocationCount() > previousCount) {
+                ArgumentCaptor<SimpleMailMessage> messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
+                verify(mailSender, atLeastOnce()).send(messages.capture());
+                return messages.getAllValues().getLast();
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Timed out waiting for the email consumer");
+    }
+
+    private void awaitClicks(UUID urlId, long expected) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        long actual = 0;
+        while (System.nanoTime() < deadline) {
+            actual = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM url_clicks WHERE url_id = ?", Long.class, urlId);
+            if (actual >= expected) {
+                return;
+            }
+            Thread.sleep(20);
+        }
+        assertEquals(expected, actual);
     }
 
     private record CaptchaProof(String id, String proof) {

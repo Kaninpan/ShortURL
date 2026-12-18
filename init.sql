@@ -60,6 +60,7 @@ CREATE TABLE password_reset_tokens (
 CREATE INDEX idx_urls_user_id ON urls(user_id);
 CREATE INDEX idx_url_clicks_url_id ON url_clicks(url_id);
 CREATE INDEX idx_url_clicks_clicked_at ON url_clicks(clicked_at);
+CREATE INDEX idx_url_clicks_url_id_clicked_at ON url_clicks(url_id, clicked_at);
 CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens(user_id);
 CREATE INDEX idx_refresh_tokens_token_hash ON refresh_tokens(token_hash);
 CREATE INDEX idx_email_verification_user_id ON email_verification_tokens(user_id);

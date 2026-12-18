@@ -13,7 +13,6 @@ import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.transaction.annotation.Transactional;
 import project.shorturl.service.AuthenticationService;
 import project.shorturl.repository.ShortUrlRepository;
 import project.shorturl.security.CaptchaService;
@@ -33,7 +32,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@Transactional
 class AccountLifecycleTests {
 
     @Autowired
@@ -61,6 +59,7 @@ class AccountLifecycleTests {
     void verificationResendInvalidatesOldLinkAndEnforcesCooldown() throws Exception {
         String email = uniqueEmail();
         String originalToken = registerPending(email);
+        long mailCountBeforeResend = mailInvocationCount();
 
         String resendMessage = mockMvc.perform(post("/api/users/resend-verification")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -72,9 +71,8 @@ class AccountLifecycleTests {
                         .content(json(new EmailRequest("missing@example.com"))))
                 .andExpect(status().isAccepted())
                 .andReturn().getResponse().getContentAsString());
-        assertEquals(originalToken, latestToken("/verify-email"));
+        assertEquals(originalToken, tokenFrom(latestMailNow(), "/verify-email"));
 
-        entityManager.flush();
         jdbcTemplate.update("""
                 UPDATE email_verification_tokens
                 SET created_at = NOW() - INTERVAL '2 minutes'
@@ -86,7 +84,7 @@ class AccountLifecycleTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(new EmailRequest(email))))
                 .andExpect(status().isAccepted());
-        String replacementToken = latestToken("/verify-email");
+        String replacementToken = tokenFrom(awaitMailAfter(mailCountBeforeResend), "/verify-email");
         assertNotEquals(originalToken, replacementToken);
         mockMvc.perform(get("/api/users/verify-email").param("token", originalToken))
                 .andExpect(status().isGone());
@@ -102,17 +100,18 @@ class AccountLifecycleTests {
         AuthenticationService.TokenResponse oldSession = login(oldEmail, password);
         String newEmail = "changed-" + UUID.randomUUID().toString().replace("-", "") + "@example.com";
 
+        long previousMailCount = mailInvocationCount();
         mockMvc.perform(put("/api/users/me/email")
                         .header(HttpHeaders.AUTHORIZATION, bearer(oldSession))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(new ChangeEmailRequest(newEmail))))
                 .andExpect(status().isAccepted());
-        SimpleMailMessage changeEmailMessage = latestMail();
+        SimpleMailMessage changeEmailMessage = awaitMailAfter(previousMailCount);
         assertTrue(changeEmailMessage.getSubject().contains("Confirm your ShortURL email change"));
         assertTrue(changeEmailMessage.getText().contains("อีเมลของคุณจะเปลี่ยนหลังจากยืนยันแล้วเท่านั้น"));
         assertTrue(changeEmailMessage.getText().contains("Your email address will change only after confirmation."));
         assertTrue(changeEmailMessage.getText().contains("http://localhost:5173/verify-email?token="));
-        String verificationToken = latestToken("/verify-email");
+        String verificationToken = tokenFrom(changeEmailMessage, "/verify-email");
 
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -143,6 +142,7 @@ class AccountLifecycleTests {
         verifyNewAccount(email, password);
         AuthenticationService.TokenResponse oldSession = login(email, password);
 
+        long previousMailCount = mailInvocationCount();
         String existingResponse = mockMvc.perform(post("/api/auth/forgot-password")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(forgotPasswordRequest(email))))
@@ -156,12 +156,12 @@ class AccountLifecycleTests {
                 .andReturn().getResponse().getContentAsString();
         assertEquals(existingResponse, missingResponse);
 
-        SimpleMailMessage resetMessage = latestMail();
+        SimpleMailMessage resetMessage = awaitMailAfter(previousMailCount);
         assertTrue(resetMessage.getSubject().contains("Reset your ShortURL password"));
         assertTrue(resetMessage.getText().contains("กรุณาเปิดลิงก์ด้านล่างภายใน 30 นาที"));
         assertTrue(resetMessage.getText().contains("Please use the link below within 30 minutes"));
         assertTrue(resetMessage.getText().contains("http://localhost:5173/reset-password?token="));
-        String resetToken = latestToken("/reset-password");
+        String resetToken = tokenFrom(resetMessage, "/reset-password");
         String newPassword = "ChangedPass2!";
         mockMvc.perform(post("/api/auth/reset-password")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -228,6 +228,7 @@ class AccountLifecycleTests {
                         .content(json(new CreateUrlRequest("https://example.com/delete", shortCode))))
                 .andExpect(status().isCreated());
         mockMvc.perform(get("/" + shortCode)).andExpect(status().isFound());
+        awaitClicks(shortCode, 1);
 
         mockMvc.perform(delete("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, bearer(activeSession))
@@ -257,16 +258,17 @@ class AccountLifecycleTests {
     }
 
     private String registerPending(String email) throws Exception {
+        long previousMailCount = mailInvocationCount();
         mockMvc.perform(post("/api/users/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(registerRequest(email, "StrongPass1!"))))
                 .andExpect(status().isCreated());
-        SimpleMailMessage verificationMessage = latestMail();
+        SimpleMailMessage verificationMessage = awaitMailAfter(previousMailCount);
         assertTrue(verificationMessage.getSubject().contains("Verify your ShortURL account"));
         assertTrue(verificationMessage.getText().contains("กรุณายืนยันอีเมลภายใน 24 ชั่วโมง"));
         assertTrue(verificationMessage.getText().contains("please verify your email within 24 hours"));
         assertTrue(verificationMessage.getText().contains("http://localhost:5173/verify-email?token="));
-        return latestToken("/verify-email");
+        return tokenFrom(verificationMessage, "/verify-email");
     }
 
     private AuthenticationService.TokenResponse login(String email, String password) throws Exception {
@@ -278,8 +280,8 @@ class AccountLifecycleTests {
         return objectMapper.readValue(response, AuthenticationService.TokenResponse.class);
     }
 
-    private String latestToken(String path) {
-        String body = latestMail().getText();
+    private String tokenFrom(SimpleMailMessage message, String path) {
+        String body = message.getText();
         String marker = path + "?token=";
         int start = body.lastIndexOf(marker);
         if (start >= 0) {
@@ -288,10 +290,46 @@ class AccountLifecycleTests {
         return body.lines().reduce((first, second) -> second).orElseThrow().trim();
     }
 
-    private SimpleMailMessage latestMail() {
+    private long mailInvocationCount() {
+        return org.mockito.Mockito.mockingDetails(mailSender).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("send"))
+                .count();
+    }
+
+    private SimpleMailMessage latestMailNow() {
         ArgumentCaptor<SimpleMailMessage> messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
         org.mockito.Mockito.verify(mailSender, org.mockito.Mockito.atLeastOnce()).send(messages.capture());
         return messages.getAllValues().getLast();
+    }
+
+    private SimpleMailMessage awaitMailAfter(long previousCount) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (mailInvocationCount() > previousCount) {
+                ArgumentCaptor<SimpleMailMessage> messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
+                org.mockito.Mockito.verify(mailSender, org.mockito.Mockito.atLeastOnce()).send(messages.capture());
+                return messages.getAllValues().getLast();
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Timed out waiting for the email consumer");
+    }
+
+    private void awaitClicks(String shortCode, long expected) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        long actual = 0;
+        while (System.nanoTime() < deadline) {
+            actual = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*)
+                    FROM url_clicks
+                    WHERE url_id = (SELECT id FROM urls WHERE short_code = ?)
+                    """, Long.class, shortCode);
+            if (actual >= expected) {
+                return;
+            }
+            Thread.sleep(20);
+        }
+        assertEquals(expected, actual);
     }
 
     private RegisterRequest registerRequest(String email, String password) {

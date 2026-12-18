@@ -1,5 +1,6 @@
 package project.shorturl.controller;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -22,6 +23,7 @@ import project.shorturl.entity.User;
 import project.shorturl.service.AccountEmailService;
 import project.shorturl.service.UserService;
 import project.shorturl.security.CaptchaService;
+import project.shorturl.service.RateLimitService;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -33,16 +35,25 @@ public class UserController {
     private final UserService users;
     private final AccountEmailService accountEmails;
     private final CaptchaService captcha;
+    private final RateLimitService rateLimits;
 
-    public UserController(UserService users, AccountEmailService accountEmails, CaptchaService captcha) {
+    public UserController(
+            UserService users,
+            AccountEmailService accountEmails,
+            CaptchaService captcha,
+            RateLimitService rateLimits) {
         this.users = users;
         this.accountEmails = accountEmails;
         this.captcha = captcha;
+        this.rateLimits = rateLimits;
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    public UserResponse register(@Valid @RequestBody RegisterRequest request) {
+    public UserResponse register(
+            @Valid @RequestBody RegisterRequest request,
+            HttpServletRequest httpRequest) {
+        rateLimits.checkEmailRequest(httpRequest.getRemoteAddr(), request.email());
         captcha.verify(request.captchaId(), request.captchaProof());
         User user = users.register(request.email(), request.password());
         accountEmails.sendInitialVerification(user);
@@ -61,7 +72,10 @@ public class UserController {
 
     @PostMapping("/resend-verification")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public MessageResponse resendVerification(@Valid @RequestBody EmailRequest request) {
+    public MessageResponse resendVerification(
+            @Valid @RequestBody EmailRequest request,
+            HttpServletRequest httpRequest) {
+        rateLimits.checkEmailRequest(httpRequest.getRemoteAddr(), request.email());
         accountEmails.resendVerification(request.email());
         return new MessageResponse("If verification is needed, an email will be sent.");
     }
@@ -79,7 +93,9 @@ public class UserController {
     @PreAuthorize("hasAnyRole('USER', 'ADMIN')")
     public MessageResponse requestEmailChange(
             @AuthenticationPrincipal Jwt principal,
+            HttpServletRequest httpRequest,
             @Valid @RequestBody ChangeEmailRequest request) {
+        rateLimits.checkEmailRequest(httpRequest.getRemoteAddr(), request.newEmail());
         accountEmails.requestEmailChange(userId(principal), request.newEmail());
         return new MessageResponse(
                 "We have sent a verification link to your new email address. Please check your inbox.");

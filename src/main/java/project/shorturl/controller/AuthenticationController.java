@@ -1,5 +1,6 @@
 package project.shorturl.controller;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import project.shorturl.service.AccountEmailService;
 import project.shorturl.service.AuthenticationService;
 import project.shorturl.security.CaptchaService;
+import project.shorturl.service.RateLimitService;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -22,18 +24,24 @@ public class AuthenticationController {
     private final AuthenticationService authentication;
     private final AccountEmailService accountEmails;
     private final CaptchaService captcha;
+    private final RateLimitService rateLimits;
 
     public AuthenticationController(
             AuthenticationService authentication,
             AccountEmailService accountEmails,
-            CaptchaService captcha) {
+            CaptchaService captcha,
+            RateLimitService rateLimits) {
         this.authentication = authentication;
         this.accountEmails = accountEmails;
         this.captcha = captcha;
+        this.rateLimits = rateLimits;
     }
 
     @PostMapping("/login")
-    public AuthenticationService.TokenResponse login(@Valid @RequestBody LoginRequest request) {
+    public AuthenticationService.TokenResponse login(
+            @Valid @RequestBody LoginRequest request,
+            HttpServletRequest httpRequest) {
+        rateLimits.checkLogin(httpRequest.getRemoteAddr(), request.email());
         return authentication.login(request.email(), request.password());
     }
 
@@ -50,7 +58,10 @@ public class AuthenticationController {
 
     @PostMapping("/forgot-password")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public UserController.MessageResponse forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+    public UserController.MessageResponse forgotPassword(
+            @Valid @RequestBody ForgotPasswordRequest request,
+            HttpServletRequest httpRequest) {
+        rateLimits.checkEmailRequest(httpRequest.getRemoteAddr(), request.email());
         captcha.verify(request.captchaId(), request.captchaProof());
         accountEmails.requestPasswordReset(request.email());
         return new UserController.MessageResponse(
