@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 import project.shorturl.entity.User;
 import project.shorturl.service.AccountEmailService;
 import project.shorturl.service.UserService;
+import project.shorturl.security.CaptchaService;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -31,24 +32,31 @@ public class UserController {
 
     private final UserService users;
     private final AccountEmailService accountEmails;
+    private final CaptchaService captcha;
 
-    public UserController(UserService users, AccountEmailService accountEmails) {
+    public UserController(UserService users, AccountEmailService accountEmails, CaptchaService captcha) {
         this.users = users;
         this.accountEmails = accountEmails;
+        this.captcha = captcha;
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     public UserResponse register(@Valid @RequestBody RegisterRequest request) {
+        captcha.verify(request.captchaId(), request.captchaProof());
         User user = users.register(request.email(), request.password());
         accountEmails.sendInitialVerification(user);
         return new UserResponse(user.getId(), user.getEmail(), user.getCreatedAt());
     }
 
     @GetMapping("/verify-email")
-    public MessageResponse verifyEmail(@RequestParam String token) {
-        accountEmails.verifyEmail(token);
-        return new MessageResponse("Email verified. You can now sign in.");
+    public VerificationResponse verifyEmail(@RequestParam String token) {
+        boolean emailChanged = accountEmails.verifyEmail(token);
+        return new VerificationResponse(
+                emailChanged
+                        ? "Your email address has been updated. Please sign in again."
+                        : "Your email has been verified. You can now sign in.",
+                emailChanged);
     }
 
     @PostMapping("/resend-verification")
@@ -73,7 +81,8 @@ public class UserController {
             @AuthenticationPrincipal Jwt principal,
             @Valid @RequestBody ChangeEmailRequest request) {
         accountEmails.requestEmailChange(userId(principal), request.newEmail());
-        return new MessageResponse("A verification email has been sent to the new address.");
+        return new MessageResponse(
+                "We have sent a verification link to your new email address. Please check your inbox.");
     }
 
     @PostMapping("/me/change-password")
@@ -113,7 +122,9 @@ public class UserController {
             @NotBlank @Email @Size(max = 255) String email,
             @NotBlank
             @Pattern(regexp = "(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z0-9]).{8,72}")
-            String password) {
+            String password,
+            @NotBlank String captchaId,
+            @NotBlank @Pattern(regexp = "[0-9]{1,12}") String captchaProof) {
     }
 
     public record EmailRequest(@NotBlank @Email @Size(max = 255) String email) {
@@ -149,6 +160,9 @@ public class UserController {
     }
 
     public record MessageResponse(String message) {
+    }
+
+    public record VerificationResponse(String message, boolean emailChanged) {
     }
 
     private UUID userId(Jwt principal) {

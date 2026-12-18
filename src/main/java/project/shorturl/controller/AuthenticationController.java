@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import project.shorturl.service.AccountEmailService;
 import project.shorturl.service.AuthenticationService;
+import project.shorturl.security.CaptchaService;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -20,10 +21,15 @@ public class AuthenticationController {
 
     private final AuthenticationService authentication;
     private final AccountEmailService accountEmails;
+    private final CaptchaService captcha;
 
-    public AuthenticationController(AuthenticationService authentication, AccountEmailService accountEmails) {
+    public AuthenticationController(
+            AuthenticationService authentication,
+            AccountEmailService accountEmails,
+            CaptchaService captcha) {
         this.authentication = authentication;
         this.accountEmails = accountEmails;
+        this.captcha = captcha;
     }
 
     @PostMapping("/login")
@@ -45,6 +51,7 @@ public class AuthenticationController {
     @PostMapping("/forgot-password")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public UserController.MessageResponse forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+        captcha.verify(request.captchaId(), request.captchaProof());
         accountEmails.requestPasswordReset(request.email());
         return new UserController.MessageResponse(
                 "If an account exists for that email, reset instructions will be sent.");
@@ -65,7 +72,10 @@ public class AuthenticationController {
             @NotBlank @Size(max = 128) String refreshToken) {
     }
 
-    public record ForgotPasswordRequest(@NotBlank @Email @Size(max = 255) String email) {
+    public record ForgotPasswordRequest(
+            @NotBlank @Email @Size(max = 255) String email,
+            @NotBlank String captchaId,
+            @NotBlank @Pattern(regexp = "[0-9]{1,12}") String captchaProof) {
     }
 
     public record ResetPasswordRequest(

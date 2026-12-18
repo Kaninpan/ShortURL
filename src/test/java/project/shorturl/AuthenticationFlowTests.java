@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import jakarta.persistence.EntityManager;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import project.shorturl.service.AuthenticationService;
+import project.shorturl.security.CaptchaService;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
@@ -50,6 +51,19 @@ class AuthenticationFlowTests {
 
     @MockitoBean
     private JavaMailSender mailSender;
+
+    @Autowired
+    private CaptchaService captcha;
+
+    @Test
+    void captchaChallengeCanBeRequestedWithoutAuthentication() throws Exception {
+        mockMvc.perform(get("/api/captcha/challenge"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").isNotEmpty())
+                .andExpect(jsonPath("$.challenge").isNotEmpty())
+                .andExpect(jsonPath("$.difficulty").value(4))
+                .andExpect(jsonPath("$.expiresInSeconds").value(180));
+    }
 
     @Test
     void usersCanAuthenticateRotateTokensAndOnlyAccessTheirOwnUrls() throws Exception {
@@ -138,9 +152,11 @@ class AuthenticationFlowTests {
     }
 
     private void register(String email, String password) throws Exception {
+        CaptchaProof proof = captchaProof();
         mockMvc.perform(post("/api/users/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new RegisterRequest(email, password))))
+                        .content(objectMapper.writeValueAsString(
+                                new RegisterRequest(email, password, proof.id(), proof.proof()))))
                 .andExpect(status().isCreated());
         ArgumentCaptor<SimpleMailMessage> messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mailSender, atLeastOnce()).send(messages.capture());
@@ -177,7 +193,21 @@ class AuthenticationFlowTests {
         return objectMapper.writeValueAsString(new RefreshRequest(refreshToken));
     }
 
-    private record RegisterRequest(String email, String password) {
+    private CaptchaProof captchaProof() {
+        CaptchaService.ChallengeResponse challenge = captcha.createChallenge();
+        for (long nonce = 0; nonce < Long.MAX_VALUE; nonce++) {
+            String proof = Long.toString(nonce);
+            if (CaptchaService.hasRequiredWork(challenge.challenge(), proof)) {
+                return new CaptchaProof(challenge.id(), proof);
+            }
+        }
+        throw new IllegalStateException("Could not solve test CAPTCHA challenge");
+    }
+
+    private record CaptchaProof(String id, String proof) {
+    }
+
+    private record RegisterRequest(String email, String password, String captchaId, String captchaProof) {
     }
 
     private record LoginRequest(String email, String password) {

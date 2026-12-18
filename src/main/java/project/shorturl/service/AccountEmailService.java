@@ -83,15 +83,22 @@ public class AccountEmailService {
     }
 
     @Transactional
-    public void verifyEmail(String rawToken) {
+    public boolean verifyEmail(String rawToken) {
         Instant now = Instant.now();
         EmailVerificationToken token = verificationTokens.findByTokenHashForUpdate(opaqueTokens.hash(rawToken))
-                .filter(value -> value.isUsableAt(now))
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.GONE, "Verification token is invalid, expired, or already used"));
-
         User user = token.getUser();
-        if (token.getTargetEmail() == null) {
+        boolean emailChange = token.getTargetEmail() != null;
+        if (token.getUsedAt() != null && isAlreadyVerified(token, user)) {
+            return emailChange;
+        }
+        if (!token.isUsableAt(now)) {
+            throw new ResponseStatusException(
+                    HttpStatus.GONE, "Verification token is invalid, expired, or already used");
+        }
+
+        if (!emailChange) {
             if (!"PENDING_VERIFICATION".equals(user.getStatus())) {
                 throw new ResponseStatusException(HttpStatus.GONE, "Verification token is no longer valid");
             }
@@ -109,6 +116,14 @@ public class AccountEmailService {
         token.markUsed(now);
         verificationTokens.save(token);
         invalidateOtherVerificationTokens(user.getId(), now);
+        return emailChange;
+    }
+
+    private boolean isAlreadyVerified(EmailVerificationToken token, User user) {
+        if (token.getTargetEmail() == null) {
+            return !"PENDING_VERIFICATION".equals(user.getStatus());
+        }
+        return token.getTargetEmail().equalsIgnoreCase(user.getEmail());
     }
 
     @Transactional
@@ -191,7 +206,11 @@ public class AccountEmailService {
                 opaqueTokens.hash(rawToken),
                 now.plus(VERIFICATION_LIFETIME),
                 targetEmail));
-        emailSender.sendVerification(targetEmail == null ? user.getEmail() : targetEmail, rawToken);
+        if (targetEmail == null) {
+            emailSender.sendVerification(user.getEmail(), rawToken);
+        } else {
+            emailSender.sendEmailChangeVerification(targetEmail, rawToken);
+        }
     }
 
     private void invalidateOtherVerificationTokens(UUID userId, Instant now) {

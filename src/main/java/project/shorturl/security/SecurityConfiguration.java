@@ -138,7 +138,11 @@ public class SecurityConfiguration {
                                 "/api/auth/forgot-password",
                                 "/api/auth/reset-password",
                                 "/api/urls").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/users/verify-email", "/{shortCode}").permitAll()
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/users/verify-email",
+                                "/api/captcha/challenge",
+                                "/{shortCode}").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint(authenticationEntryPoint)

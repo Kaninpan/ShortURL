@@ -16,17 +16,20 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 import project.shorturl.service.AuthenticationService;
 import project.shorturl.repository.ShortUrlRepository;
+import project.shorturl.security.CaptchaService;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -48,6 +51,9 @@ class AccountLifecycleTests {
     @Autowired
     private ShortUrlRepository urls;
 
+    @Autowired
+    private CaptchaService captcha;
+
     @MockitoBean
     private JavaMailSender mailSender;
 
@@ -66,7 +72,7 @@ class AccountLifecycleTests {
                         .content(json(new EmailRequest("missing@example.com"))))
                 .andExpect(status().isAccepted())
                 .andReturn().getResponse().getContentAsString());
-        assertEquals(originalToken, latestToken("/api/users/verify-email"));
+        assertEquals(originalToken, latestToken("/verify-email"));
 
         entityManager.flush();
         jdbcTemplate.update("""
@@ -80,7 +86,7 @@ class AccountLifecycleTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(new EmailRequest(email))))
                 .andExpect(status().isAccepted());
-        String replacementToken = latestToken("/api/users/verify-email");
+        String replacementToken = latestToken("/verify-email");
         assertNotEquals(originalToken, replacementToken);
         mockMvc.perform(get("/api/users/verify-email").param("token", originalToken))
                 .andExpect(status().isGone());
@@ -101,14 +107,25 @@ class AccountLifecycleTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(new ChangeEmailRequest(newEmail))))
                 .andExpect(status().isAccepted());
-        String verificationToken = latestToken("/api/users/verify-email");
+        SimpleMailMessage changeEmailMessage = latestMail();
+        assertTrue(changeEmailMessage.getSubject().contains("Confirm your ShortURL email change"));
+        assertTrue(changeEmailMessage.getText().contains("อีเมลของคุณจะเปลี่ยนหลังจากยืนยันแล้วเท่านั้น"));
+        assertTrue(changeEmailMessage.getText().contains("Your email address will change only after confirmation."));
+        assertTrue(changeEmailMessage.getText().contains("http://localhost:5173/verify-email?token="));
+        String verificationToken = latestToken("/verify-email");
 
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(new LoginRequest(newEmail, password))))
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/users/verify-email").param("token", verificationToken))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailChanged").value(true))
+                .andExpect(jsonPath("$.message").value(
+                        "Your email address has been updated. Please sign in again."));
+        mockMvc.perform(get("/api/users/verify-email").param("token", verificationToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailChanged").value(true));
         mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, bearer(oldSession)))
                 .andExpect(status().isUnauthorized());
@@ -128,16 +145,22 @@ class AccountLifecycleTests {
 
         String existingResponse = mockMvc.perform(post("/api/auth/forgot-password")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(new EmailRequest(email))))
+                        .content(json(forgotPasswordRequest(email))))
                 .andExpect(status().isAccepted())
                 .andReturn().getResponse().getContentAsString();
         String missingResponse = mockMvc.perform(post("/api/auth/forgot-password")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(new EmailRequest("missing-" + UUID.randomUUID() + "@example.com"))))
+                        .content(json(forgotPasswordRequest(
+                                "missing-" + UUID.randomUUID() + "@example.com"))))
                 .andExpect(status().isAccepted())
                 .andReturn().getResponse().getContentAsString();
         assertEquals(existingResponse, missingResponse);
 
+        SimpleMailMessage resetMessage = latestMail();
+        assertTrue(resetMessage.getSubject().contains("Reset your ShortURL password"));
+        assertTrue(resetMessage.getText().contains("กรุณาเปิดลิงก์ด้านล่างภายใน 30 นาที"));
+        assertTrue(resetMessage.getText().contains("Please use the link below within 30 minutes"));
+        assertTrue(resetMessage.getText().contains("http://localhost:5173/reset-password?token="));
         String resetToken = latestToken("/reset-password");
         String newPassword = "ChangedPass2!";
         mockMvc.perform(post("/api/auth/reset-password")
@@ -225,15 +248,25 @@ class AccountLifecycleTests {
     private void verifyNewAccount(String email, String password) throws Exception {
         String token = registerPending(email);
         mockMvc.perform(get("/api/users/verify-email").param("token", token))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailChanged").value(false))
+                .andExpect(jsonPath("$.message").value("Your email has been verified. You can now sign in."));
+        mockMvc.perform(get("/api/users/verify-email").param("token", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailChanged").value(false));
     }
 
     private String registerPending(String email) throws Exception {
         mockMvc.perform(post("/api/users/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(new RegisterRequest(email, "StrongPass1!"))))
+                        .content(json(registerRequest(email, "StrongPass1!"))))
                 .andExpect(status().isCreated());
-        return latestToken("/api/users/verify-email");
+        SimpleMailMessage verificationMessage = latestMail();
+        assertTrue(verificationMessage.getSubject().contains("Verify your ShortURL account"));
+        assertTrue(verificationMessage.getText().contains("กรุณายืนยันอีเมลภายใน 24 ชั่วโมง"));
+        assertTrue(verificationMessage.getText().contains("please verify your email within 24 hours"));
+        assertTrue(verificationMessage.getText().contains("http://localhost:5173/verify-email?token="));
+        return latestToken("/verify-email");
     }
 
     private AuthenticationService.TokenResponse login(String email, String password) throws Exception {
@@ -246,15 +279,40 @@ class AccountLifecycleTests {
     }
 
     private String latestToken(String path) {
-        ArgumentCaptor<SimpleMailMessage> messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
-        org.mockito.Mockito.verify(mailSender, org.mockito.Mockito.atLeastOnce()).send(messages.capture());
-        String body = messages.getAllValues().getLast().getText();
+        String body = latestMail().getText();
         String marker = path + "?token=";
         int start = body.lastIndexOf(marker);
         if (start >= 0) {
             return body.substring(start + marker.length()).lines().findFirst().orElseThrow().trim();
         }
         return body.lines().reduce((first, second) -> second).orElseThrow().trim();
+    }
+
+    private SimpleMailMessage latestMail() {
+        ArgumentCaptor<SimpleMailMessage> messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        org.mockito.Mockito.verify(mailSender, org.mockito.Mockito.atLeastOnce()).send(messages.capture());
+        return messages.getAllValues().getLast();
+    }
+
+    private RegisterRequest registerRequest(String email, String password) {
+        CaptchaProof proof = captchaProof();
+        return new RegisterRequest(email, password, proof.id(), proof.proof());
+    }
+
+    private ForgotPasswordRequest forgotPasswordRequest(String email) {
+        CaptchaProof proof = captchaProof();
+        return new ForgotPasswordRequest(email, proof.id(), proof.proof());
+    }
+
+    private CaptchaProof captchaProof() {
+        CaptchaService.ChallengeResponse challenge = captcha.createChallenge();
+        for (long nonce = 0; nonce < Long.MAX_VALUE; nonce++) {
+            String proof = Long.toString(nonce);
+            if (CaptchaService.hasRequiredWork(challenge.challenge(), proof)) {
+                return new CaptchaProof(challenge.id(), proof);
+            }
+        }
+        throw new IllegalStateException("Could not solve test CAPTCHA challenge");
     }
 
     private String bearer(AuthenticationService.TokenResponse response) {
@@ -269,10 +327,16 @@ class AccountLifecycleTests {
         return "account-" + UUID.randomUUID().toString().replace("-", "") + "@example.com";
     }
 
-    private record RegisterRequest(String email, String password) {
+    private record CaptchaProof(String id, String proof) {
+    }
+
+    private record RegisterRequest(String email, String password, String captchaId, String captchaProof) {
     }
 
     private record EmailRequest(String email) {
+    }
+
+    private record ForgotPasswordRequest(String email, String captchaId, String captchaProof) {
     }
 
     private record ChangeEmailRequest(String newEmail) {
