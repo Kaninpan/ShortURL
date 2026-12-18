@@ -1,0 +1,157 @@
+package project.shorturl.controller;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import project.shorturl.entity.User;
+import project.shorturl.service.AccountEmailService;
+import project.shorturl.service.UserService;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/users")
+public class UserController {
+
+    private final UserService users;
+    private final AccountEmailService accountEmails;
+
+    public UserController(UserService users, AccountEmailService accountEmails) {
+        this.users = users;
+        this.accountEmails = accountEmails;
+    }
+
+    @PostMapping("/register")
+    @ResponseStatus(HttpStatus.CREATED)
+    public UserResponse register(@Valid @RequestBody RegisterRequest request) {
+        User user = users.register(request.email(), request.password());
+        accountEmails.sendInitialVerification(user);
+        return new UserResponse(user.getId(), user.getEmail(), user.getCreatedAt());
+    }
+
+    @GetMapping("/verify-email")
+    public MessageResponse verifyEmail(@RequestParam String token) {
+        accountEmails.verifyEmail(token);
+        return new MessageResponse("Email verified. You can now sign in.");
+    }
+
+    @PostMapping("/resend-verification")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public MessageResponse resendVerification(@Valid @RequestBody EmailRequest request) {
+        accountEmails.resendVerification(request.email());
+        return new MessageResponse("If verification is needed, an email will be sent.");
+    }
+
+    @GetMapping("/me")
+    @PreAuthorize("hasAnyRole('USER', 'ADMIN')")
+    public ProfileResponse profile(@AuthenticationPrincipal Jwt principal) {
+        User user = users.profile(userId(principal));
+        return new ProfileResponse(user.getId(), user.getEmail(), user.getRole(),
+                user.getStatus(), user.getCreatedAt());
+    }
+
+    @PutMapping("/me/email")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @PreAuthorize("hasAnyRole('USER', 'ADMIN')")
+    public MessageResponse requestEmailChange(
+            @AuthenticationPrincipal Jwt principal,
+            @Valid @RequestBody ChangeEmailRequest request) {
+        accountEmails.requestEmailChange(userId(principal), request.newEmail());
+        return new MessageResponse("A verification email has been sent to the new address.");
+    }
+
+    @PostMapping("/me/change-password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAnyRole('USER', 'ADMIN')")
+    public void changePassword(
+            @AuthenticationPrincipal Jwt principal,
+            @Valid @RequestBody ChangePasswordRequest request) {
+        users.changePassword(userId(principal), request.currentPassword(), request.newPassword());
+    }
+
+    @PostMapping("/me/deactivate")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAnyRole('USER', 'ADMIN')")
+    public void deactivate(
+            @AuthenticationPrincipal Jwt principal,
+            @Valid @RequestBody PasswordRequest request) {
+        users.deactivate(userId(principal), request.password());
+    }
+
+    @DeleteMapping("/me")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAnyRole('USER', 'ADMIN')")
+    public void deleteAccount(
+            @AuthenticationPrincipal Jwt principal,
+            @Valid @RequestBody DeleteAccountRequest request) {
+        users.deleteAccount(userId(principal), request.password(), request.confirmEmail());
+    }
+
+    @PostMapping("/reactivate")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void reactivate(@Valid @RequestBody ReactivateRequest request) {
+        users.reactivate(request.email(), request.password());
+    }
+
+    public record RegisterRequest(
+            @NotBlank @Email @Size(max = 255) String email,
+            @NotBlank
+            @Pattern(regexp = "(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z0-9]).{8,72}")
+            String password) {
+    }
+
+    public record EmailRequest(@NotBlank @Email @Size(max = 255) String email) {
+    }
+
+    public record ChangeEmailRequest(@NotBlank @Email @Size(max = 255) String newEmail) {
+    }
+
+    public record ChangePasswordRequest(
+            @NotBlank @Size(max = 72) String currentPassword,
+            @NotBlank
+            @Pattern(regexp = "(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z0-9]).{8,72}")
+            String newPassword) {
+    }
+
+    public record PasswordRequest(@NotBlank @Size(max = 72) String password) {
+    }
+
+    public record DeleteAccountRequest(
+            @NotBlank @Size(max = 72) String password,
+            @NotBlank @Email @Size(max = 255) String confirmEmail) {
+    }
+
+    public record ReactivateRequest(
+            @NotBlank @Email @Size(max = 255) String email,
+            @NotBlank @Size(max = 72) String password) {
+    }
+
+    public record UserResponse(UUID id, String email, Instant createdAt) {
+    }
+
+    public record ProfileResponse(UUID id, String email, String role, String status, Instant createdAt) {
+    }
+
+    public record MessageResponse(String message) {
+    }
+
+    private UUID userId(Jwt principal) {
+        return UUID.fromString(principal.getClaimAsString("uid"));
+    }
+}
