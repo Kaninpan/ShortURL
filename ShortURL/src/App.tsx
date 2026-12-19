@@ -61,6 +61,7 @@ interface MessageResponse {
 
 type Navigate = (to: string) => void
 const NavigationContext = createContext<Navigate>(() => undefined)
+const pendingVerificationEmailKey = 'shorturl.pending-verification-email'
 type Theme = 'light' | 'dark'
 const ThemeContext = createContext<{ theme: Theme; toggleTheme: () => void } | null>(null)
 
@@ -729,7 +730,8 @@ function RegisterPage() {
           captchaProof: captcha.proof,
         }),
       })
-      navigate(`/verify-email?email=${encodeURIComponent(email)}`)
+      sessionStorage.setItem(pendingVerificationEmailKey, email)
+      navigate('/verify-email')
     } catch (registerError) {
       setError(getErrorMessage(registerError))
       setCaptcha(null)
@@ -779,7 +781,7 @@ function RegisterPage() {
 function VerifyEmailPage({ url }: { url: URL }) {
   const { request, clearSession } = useAuth()
   const token = url.searchParams.get('token')
-  const email = url.searchParams.get('email') || ''
+  const [email, setEmail] = useState(() => sessionStorage.getItem(pendingVerificationEmailKey) ?? '')
   const verificationRequest = useRef<Promise<MessageResponse> | null>(null)
   const [state, setState] = useState<'loading' | 'success' | 'error'>(token ? 'loading' : 'success')
   const [message, setMessage] = useState(token ? '' : translate(
@@ -798,6 +800,10 @@ function VerifyEmailPage({ url }: { url: URL }) {
       .then((response) => {
         if (active) {
           if (response.emailChanged) clearSession()
+          else {
+            sessionStorage.removeItem(pendingVerificationEmailKey)
+            setEmail('')
+          }
           setMessage(response.message)
           setState('success')
         }
